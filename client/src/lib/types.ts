@@ -119,7 +119,7 @@ export interface Purchase {
 }
 
 export interface Product {
-  id: number;
+  id: string;
   name: string;
   description: string;
   price: number;
@@ -150,6 +150,7 @@ export interface User {
   email: string;
   phone?: string;
   age?: number;
+  created_at?: string;
   purchases: Purchase[];
   productPurchases?: ProductPurchase[];
 }

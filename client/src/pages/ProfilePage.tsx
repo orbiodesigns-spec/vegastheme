@@ -105,7 +105,7 @@ const ProfilePage: React.FC<Props> = ({ user, onLogout, onUserUpdate }) => {
                             <div className="w-full text-left space-y-4">
                                 <div className="flex justify-between items-center text-sm">
                                     <span className="text-gray-500">Member Since</span>
-                                    <span className="text-gray-300">2024</span>
+                                    <span className="text-gray-300">{user.created_at ? new Date(user.created_at).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : 'N/A'}</span>
                                 </div>
                                 <div className="flex justify-between items-center text-sm">
                                     <span className="text-gray-500">Account Status</span>

@@ -70,7 +70,7 @@ const ThemeEditorPanel: React.FC<Props> = ({ children, onReset, onSave, isSaving
                 </div>
 
                 {/* Scrollable Content */}
-                <div className="flex-1 overflow-y-auto p-5 custom-scrollbar bg-white/30">
+                <div className="flex-1 overflow-y-auto p-5 custom-scrollbar bg-white/30 text-black">
                     {children}
                 </div>
 

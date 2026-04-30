@@ -28,7 +28,7 @@ Follow this step-by-step guide to create, register, and activate a new theme on 
     ```
 
 3.  **Customize the Theme**:
-    - Edit `Theme.tsx`, `Configuration.tsx`, and `preview.png` within your new folder to define how the theme looks and behaves.
+    - Edit `Layout.tsx`, `Controls.tsx`, and add a `thumbnail.png` within your new folder.
 
 ---
 
@@ -40,13 +40,10 @@ Follow this step-by-step guide to create, register, and activate a new theme on 
     - Add it to the `themes` object.
 
     ```typescript
-    import MasterStandard from './MasterStandard';
-    import PROCustom from './PROCustom';
     import CyberPunkTheme from './CyberPunk'; // <--- Import
 
     export const themes: Record<string, ThemeModule> = {
-        'master-standard': MasterStandard,
-        'pro-custom': PROCustom,
+        // ... existing themes
         'cyberpunk-theme': CyberPunkTheme, // <--- Add to map
     };
     ```
@@ -55,20 +52,30 @@ Follow this step-by-step guide to create, register, and activate a new theme on 
 
 ## Step 3: Register in Database (Server Side)
 
-The theme needs to be in the database to be visible in the user dashboard and store.
+The theme needs to be in the MongoDB database to be visible in the user dashboard.
 
-1.  **Run Registration Script**:
-    - Open a terminal in the `server` directory.
-    - Run the following command:
-    ```powershell
-    node scripts/register-theme.js
-    ```
+**Option A: Use the interactive script**
+```powershell
+cd server
+node scripts/register-theme.js
+```
+Follow the prompts to enter ID, Name, and Price.
 
-2.  **Follow Prompts**:
-    - **Layout ID**: Must match the `id` from Step 1 (e.g., `cyberpunk-theme`).
-    - **Layout Name**: Display name (e.g., `CyberPunk 2077`).
-    - **Base Price**: Set the price in INR (e.g., `499` or `0` for free).
-    - **Description**: A short marketing description.
+**Option B: Add to seed function**
+Add the theme to `seedDB()` in `server/server.js` so it auto-creates on startup:
+```javascript
+const myTheme = await Layout.findById('cyberpunk-theme');
+if (!myTheme) {
+    await Layout.create({
+        _id: 'cyberpunk-theme',
+        name: 'CyberPunk 2077',
+        description: 'Your description here.',
+        thumbnailUrl: 'linear-gradient(135deg, #000 0%, #0ff 100%)',
+        isActive: true,
+        displayOrder: 5,
+    });
+}
+```
 
 ---
 

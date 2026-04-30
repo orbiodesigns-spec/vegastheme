@@ -1,12 +1,30 @@
 const express = require('express');
 const router = express.Router();
-const { db } = require('../config/db');
+const Layout = require('../models/Layout');
+const Changelog = require('../models/Changelog');
+const SupportQuery = require('../models/SupportQuery');
+const SubscriptionPlan = require('../models/SubscriptionPlan');
+const Product = require('../models/Product');
+const Subscription = require('../models/Subscription');
+const ThemeCustomization = require('../models/ThemeCustomization');
+const Setting = require('../models/Setting');
+const InstallationVideo = require('../models/InstallationVideo');
+const Coupon = require('../models/Coupon');
 
 // 21. GET LAYOUTS (Public)
 router.get('/layouts', async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT id, name, description, thumbnail_url FROM layouts WHERE is_active = TRUE ORDER BY display_order");
-        res.json(rows);
+        const rows = await Layout.find({ isActive: true })
+            .select('_id name description thumbnailUrl')
+            .sort({ displayOrder: 1 });
+
+        const result = rows.map(r => ({
+            id: r._id,
+            name: r.name,
+            description: r.description,
+            thumbnail_url: r.thumbnailUrl,
+        }));
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -15,8 +33,16 @@ router.get('/layouts', async (req, res) => {
 // PUBLIC: Get Changelogs
 router.get('/changelogs', async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT * FROM changelogs ORDER BY release_date DESC, created_at DESC");
-        res.json(rows);
+        const rows = await Changelog.find().sort({ releaseDate: -1, createdAt: -1 });
+        const result = rows.map(r => ({
+            id: r._id,
+            version: r.version,
+            description: r.description,
+            pdf_url: r.pdfUrl,
+            release_date: r.releaseDate,
+            created_at: r.createdAt,
+        }));
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -26,10 +52,7 @@ router.get('/changelogs', async (req, res) => {
 router.post('/support', async (req, res) => {
     const { name, email, subject, message } = req.body;
     try {
-        await db.query(
-            "INSERT INTO support_queries (name, email, subject, message) VALUES (?, ?, ?, ?)",
-            [name, email, subject, message]
-        );
+        await SupportQuery.create({ name, email, subject, message });
         res.json({ success: true });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -39,10 +62,18 @@ router.post('/support', async (req, res) => {
 // NEW: Get Subscription Plans (Public)
 router.get('/subscription-plans', async (req, res) => {
     try {
-        const [rows] = await db.query(
-            "SELECT id, name, description, duration_months, price, display_order FROM subscription_plans WHERE is_active = TRUE ORDER BY display_order"
-        );
-        res.json(rows);
+        const rows = await SubscriptionPlan.find({ isActive: true })
+            .sort({ displayOrder: 1 });
+
+        const result = rows.map(r => ({
+            id: r._id,
+            name: r.name,
+            description: r.description,
+            duration_months: r.durationMonths,
+            price: r.price,
+            display_order: r.displayOrder,
+        }));
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -51,8 +82,17 @@ router.get('/subscription-plans', async (req, res) => {
 // PUBLIC: Get All Active Products
 router.get('/products', async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT id, name, description, price, thumbnail_url, file_type, created_at FROM products WHERE is_active = TRUE ORDER BY created_at DESC");
-        res.json(rows);
+        const rows = await Product.find({ isActive: true }).sort({ createdAt: -1 });
+        const result = rows.map(r => ({
+            id: r._id,
+            name: r.name,
+            description: r.description,
+            price: r.price,
+            thumbnail_url: r.thumbnailUrl,
+            file_type: r.fileType,
+            created_at: r.createdAt,
+        }));
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -62,9 +102,17 @@ router.get('/products', async (req, res) => {
 router.get('/products/:id', async (req, res) => {
     const { id } = req.params;
     try {
-        const [rows] = await db.query("SELECT id, name, description, price, thumbnail_url, file_type, created_at FROM products WHERE id = ? AND is_active = TRUE", [id]);
-        if (rows.length === 0) return res.status(404).json({ error: 'Product not found' });
-        res.json(rows[0]);
+        const r = await Product.findOne({ _id: id, isActive: true });
+        if (!r) return res.status(404).json({ error: 'Product not found' });
+        res.json({
+            id: r._id,
+            name: r.name,
+            description: r.description,
+            price: r.price,
+            thumbnail_url: r.thumbnailUrl,
+            file_type: r.fileType,
+            created_at: r.createdAt,
+        });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -76,75 +124,48 @@ router.get('/public/:token', async (req, res) => {
     const { sessionId } = req.query;
 
     try {
-        let layoutId, userId, isExpired = false;
+        let layoutId, userId;
 
         // 1. Check Subscriptions (Paid Access)
-        const [subs] = await db.query(
-            "SELECT * FROM subscriptions WHERE public_token = ? AND status = 'ACTIVE'",
-            [token]
-        );
+        const sub = await Subscription.findOne({ publicToken: token, status: 'ACTIVE' });
 
-        if (subs.length > 0) {
-            const sub = subs[0];
-            layoutId = sub.layout_id;
-            userId = sub.user_id;
+        if (sub) {
+            layoutId = sub.layoutId;
+            userId = sub.userId;
 
-            if (new Date(sub.expiry_date) < new Date()) {
+            if (new Date(sub.expiryDate) < new Date()) {
                 return res.json({ isExpired: true });
             }
         } else {
             // 2. Check Customizations (Trial Access)
-            const [themes] = await db.query("SELECT * FROM theme_customizations WHERE public_token = ?", [token]);
+            const theme = await ThemeCustomization.findOne({ publicToken: token });
 
-            if (themes.length === 0) {
+            if (!theme) {
                 return res.status(404).json({ error: 'Layout invalid or expired' });
             }
 
-            const theme = themes[0];
-            layoutId = theme.layout_id;
-            userId = theme.user_id;
-
-            // Verify User Trial/Access
-            /* 
-            // BYPASS for Dev/Testing: Allow access if Config exists
-            const [users] = await db.query("SELECT trial_expiry FROM users WHERE id = ?", [userId]);
-            const user = users[0];
-            const trialActive = user.trial_expiry && new Date(user.trial_expiry) > new Date();
-
-            if (!trialActive) {
-                const [activeSubs] = await db.query(
-                    "SELECT * FROM subscriptions WHERE user_id = ? AND layout_id = ? AND status='ACTIVE' AND expiry_date > NOW()",
-                    [userId, layoutId]
-                );
-                if (activeSubs.length === 0) {
-                    return res.json({ isExpired: true });
-                }
-            }
-            */
+            layoutId = theme.layoutId;
+            userId = theme.userId;
         }
 
         // 3. Get Configuration & Handle Session
-        const [configs] = await db.query(
-            "SELECT config, active_session_id FROM theme_customizations WHERE user_id = ? AND layout_id = ?",
-            [userId, layoutId]
-        );
+        const config = await ThemeCustomization.findOne({ userId, layoutId });
 
-        let config = null;
-        if (configs.length > 0) {
-            config = configs[0].config;
+        let configData = null;
+        if (config) {
+            configData = config.config;
 
             // Session Lock Logic
             if (sessionId) {
-                await db.query(
-                    "UPDATE theme_customizations SET active_session_id = ?, last_heartbeat = NOW() WHERE user_id = ? AND layout_id = ?",
-                    [sessionId, userId, layoutId]
-                );
+                config.activeSessionId = sessionId;
+                config.lastHeartbeat = new Date();
+                await config.save();
             }
         }
 
         res.json({
             layoutId: layoutId,
-            config: config,
+            config: configData,
             isExpired: false
         });
 
@@ -156,11 +177,11 @@ router.get('/public/:token', async (req, res) => {
 router.post('/public/heartbeat', async (req, res) => {
     const { token, sessionId } = req.body;
     try {
-        const [subs] = await db.query("SELECT user_id, layout_id FROM subscriptions WHERE public_token = ?", [token]);
-        if (subs.length > 0) {
-            await db.query(
-                "UPDATE theme_customizations SET last_heartbeat = NOW() WHERE user_id = ? AND layout_id = ? AND active_session_id = ?",
-                [subs[0].user_id, subs[0].layout_id, sessionId]
+        const sub = await Subscription.findOne({ publicToken: token });
+        if (sub) {
+            await ThemeCustomization.findOneAndUpdate(
+                { userId: sub.userId, layoutId: sub.layoutId, activeSessionId: sessionId },
+                { lastHeartbeat: new Date() }
             );
         }
         res.json({ success: true });
@@ -172,10 +193,10 @@ router.post('/public/heartbeat', async (req, res) => {
 // PUBLIC: Get Global Settings
 router.get('/settings', async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT * FROM settings");
+        const rows = await Setting.find();
         const settings = {};
         rows.forEach(row => {
-            settings[row.key_name] = row.value;
+            settings[row._id] = row.value;
         });
         res.json(settings);
     } catch (err) {
@@ -186,8 +207,16 @@ router.get('/settings', async (req, res) => {
 // PUBLIC: Get Installation Videos
 router.get('/installation-videos', async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT * FROM installation_videos ORDER BY display_order");
-        res.json(rows);
+        const rows = await InstallationVideo.find().sort({ displayOrder: 1 });
+        const result = rows.map(r => ({
+            id: r._id,
+            title: r.title,
+            video_url: r.videoUrl,
+            thumbnail_url: r.thumbnailUrl,
+            display_order: r.displayOrder,
+            created_at: r.createdAt,
+        }));
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -197,40 +226,31 @@ router.get('/installation-videos', async (req, res) => {
 router.post('/coupons/verify', async (req, res) => {
     const { code, productId, planId, layoutId } = req.body;
     try {
-        const [coupons] = await db.query("SELECT * FROM coupons WHERE code = ?", [code]);
-        if (coupons.length === 0) return res.status(404).json({ error: 'Invalid coupon code' });
-
-        const coupon = coupons[0];
+        const coupon = await Coupon.findOne({ code });
+        if (!coupon) return res.status(404).json({ error: 'Invalid coupon code' });
 
         // Check Expiry
-        if (coupon.expiry_date && new Date(coupon.expiry_date) < new Date()) {
+        if (coupon.expiryDate && new Date(coupon.expiryDate) < new Date()) {
             return res.status(400).json({ error: 'Coupon expired' });
         }
 
         // Check Max Uses
-        if (coupon.max_uses !== -1 && coupon.used_count >= coupon.max_uses) {
+        if (coupon.maxUses !== -1 && coupon.usedCount >= coupon.maxUses) {
             return res.status(400).json({ error: 'Coupon usage limit reached' });
         }
 
         // Check Applicability
         let isValid = true;
 
-        // 1. If coupon is restricted to a Specific Layout
-        if (coupon.layout_id && coupon.layout_id !== layoutId) {
-            // If the request is for a plan/product, this layout coupon might not apply unless we handle that logic users side
-            // But strictly, if coupon has layout_id, it only works for that layout.
-            // If we are buying a PLAN/PRODUCT, layout_id coupon shouldn't work.
-            if (layoutId) isValid = false; // Mismatch
-            else isValid = false; // Buying something else
-        }
-
-        // 2. If coupon is restricted to a Specific Plan
-        if (coupon.plan_id && coupon.plan_id !== planId) {
+        if (coupon.layoutId && coupon.layoutId !== layoutId) {
             isValid = false;
         }
 
-        // 3. If coupon is restricted to a Specific Product
-        if (coupon.product_id && Number(coupon.product_id) !== Number(productId)) {
+        if (coupon.planId && coupon.planId !== planId) {
+            isValid = false;
+        }
+
+        if (coupon.productId && String(coupon.productId) !== String(productId)) {
             isValid = false;
         }
 
@@ -240,8 +260,8 @@ router.post('/coupons/verify', async (req, res) => {
 
         res.json({
             success: true,
-            discount_type: coupon.discount_type,
-            discount_value: coupon.discount_value,
+            discount_type: coupon.discountType,
+            discount_value: coupon.discountValue,
             code: coupon.code
         });
 

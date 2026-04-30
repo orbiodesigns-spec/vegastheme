@@ -1,6 +1,14 @@
 const express = require('express');
 const router = express.Router();
-const { db } = require('../config/db');
+const crypto = require('crypto');
+const Subscription = require('../models/Subscription');
+const SubscriptionPlan = require('../models/SubscriptionPlan');
+const User = require('../models/User');
+const Coupon = require('../models/Coupon');
+const Product = require('../models/Product');
+const ThemeCustomization = require('../models/ThemeCustomization');
+const ProductPurchase = require('../models/ProductPurchase');
+const Transaction = require('../models/Transaction');
 const { verifyToken } = require('../middleware/authMiddleware');
 const Razorpay = require('razorpay');
 const { sendTrialStartedEmail, sendSubscriptionActivatedEmail } = require('../utils/emailService');
@@ -18,19 +26,19 @@ const razorpay = new Razorpay({
 router.get('/access-status', verifyToken, async (req, res) => {
     const userId = req.user.id;
     try {
-        // Check active subscription
-        const [subs] = await db.query('SELECT * FROM subscriptions WHERE user_id = ? AND status = "ACTIVE" AND expiry_date > NOW()', [userId]);
+        const subs = await Subscription.find({
+            userId, status: 'ACTIVE', expiryDate: { $gt: new Date() }
+        });
         const hasActiveSub = subs.length > 0;
 
-        // Check trial
-        const [users] = await db.query('SELECT trial_expiry, trial_used FROM users WHERE id = ?', [userId]);
-        const hasTrial = users[0].trial_expiry && new Date(users[0].trial_expiry) > new Date();
+        const user = await User.findById(userId);
+        const hasTrial = user.trialExpiry && new Date(user.trialExpiry) > new Date();
 
         res.json({
             hasAccess: hasActiveSub || hasTrial,
             accessType: hasActiveSub ? 'SUBSCRIPTION' : (hasTrial ? 'TRIAL' : 'NONE'),
-            expiry: hasActiveSub ? subs[0].expiry_date : (hasTrial ? users[0].trial_expiry : null),
-            trialUsed: users[0].trial_used
+            expiry: hasActiveSub ? subs[0].expiryDate : (hasTrial ? user.trialExpiry : null),
+            trialUsed: user.trialUsed
         });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -38,15 +46,14 @@ router.get('/access-status', verifyToken, async (req, res) => {
 });
 
 // 3b. START TRIAL
-// 3b. START TRIAL
 router.post('/trial/start', verifyToken, async (req, res) => {
     const userId = req.user.id;
     log(`[TRIAL] Request from User ID: ${userId}`, 'DEBUG');
     try {
-        const [users] = await db.query('SELECT full_name, email, trial_used, trial_expiry FROM users WHERE id = ?', [userId]);
-        log(`[TRIAL] User State: ${JSON.stringify(users[0])}`, 'DEBUG');
+        const user = await User.findById(userId);
+        log(`[TRIAL] User State: ${JSON.stringify({ fullName: user.fullName, email: user.email, trialUsed: user.trialUsed, trialExpiry: user.trialExpiry })}`, 'DEBUG');
 
-        if (users[0].trial_used) {
+        if (user.trialUsed) {
             log(`[TRIAL] Failed: Trial already used`, 'WARN');
             return res.status(400).json({ error: 'Trial already used' });
         }
@@ -54,11 +61,14 @@ router.post('/trial/start', verifyToken, async (req, res) => {
         const expiry = new Date();
         expiry.setHours(expiry.getHours() + 24);
 
-        await db.query('UPDATE users SET trial_used = TRUE, trial_expiry = ? WHERE id = ?', [expiry, userId]);
+        user.trialUsed = true;
+        user.trialExpiry = expiry;
+        await user.save();
+
         log(`[TRIAL] Success: Activated until ${expiry}`, 'INFO');
 
         // Send Email
-        await sendTrialStartedEmail(users[0].email, users[0].full_name, expiry);
+        await sendTrialStartedEmail(user.email, user.fullName, expiry);
 
         res.json({ success: true, expiry: expiry.toISOString() });
     } catch (err) {
@@ -73,32 +83,29 @@ router.post('/payment/create-order', verifyToken, async (req, res) => {
     log(`[PAYMENT] Create Order for Plan: ${planId}, User: ${req.user.id}, Coupon: ${couponCode || 'None'}`, 'DEBUG');
 
     try {
-        const [plans] = await db.query('SELECT * FROM subscription_plans WHERE id = ?', [planId]);
-        if (plans.length === 0) return res.status(404).json({ error: 'Plan not found' });
-        const plan = plans[0];
+        const plan = await SubscriptionPlan.findById(planId);
+        if (!plan) return res.status(404).json({ error: 'Plan not found' });
 
         let finalPrice = parseFloat(plan.price);
         let couponId = null;
 
         // Verify Coupon if provided
         if (couponCode) {
-            const [coupons] = await db.query("SELECT * FROM coupons WHERE code = ?", [couponCode]);
-            if (coupons.length > 0) {
-                const coupon = coupons[0];
-                // Check Validity (Expiry, Max Uses, Plan Match)
+            const coupon = await Coupon.findOne({ code: couponCode });
+            if (coupon) {
                 let isValid = true;
-                if (coupon.expiry_date && new Date(coupon.expiry_date) < new Date()) isValid = false;
-                if (coupon.max_uses !== -1 && coupon.used_count >= coupon.max_uses) isValid = false;
-                if (coupon.plan_id && coupon.plan_id !== planId) isValid = false;
+                if (coupon.expiryDate && new Date(coupon.expiryDate) < new Date()) isValid = false;
+                if (coupon.maxUses !== -1 && coupon.usedCount >= coupon.maxUses) isValid = false;
+                if (coupon.planId && coupon.planId !== planId) isValid = false;
 
                 if (isValid) {
-                    if (coupon.discount_type === 'PERCENT') {
-                        finalPrice -= (finalPrice * coupon.discount_value / 100);
+                    if (coupon.discountType === 'PERCENT') {
+                        finalPrice -= (finalPrice * coupon.discountValue / 100);
                     } else {
-                        finalPrice -= coupon.discount_value;
+                        finalPrice -= coupon.discountValue;
                     }
                     if (finalPrice < 0) finalPrice = 0;
-                    couponId = coupon.id;
+                    couponId = coupon._id;
                 }
             }
         }
@@ -133,14 +140,13 @@ router.post('/payment/create-order', verifyToken, async (req, res) => {
 });
 
 // 8. VERIFY PAYMENT
-// 8. VERIFY PAYMENT
 router.post('/payment/verify', verifyToken, async (req, res) => {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature, planId, couponCode } = req.body;
     log(`[PAYMENT] Verify Request: ${razorpay_order_id} Coupon: ${couponCode}`, 'DEBUG');
 
     try {
         const body = razorpay_order_id + "|" + razorpay_payment_id;
-        const expectedSignature = require('crypto')
+        const expectedSignature = crypto
             .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
             .update(body.toString())
             .digest('hex');
@@ -150,24 +156,20 @@ router.post('/payment/verify', verifyToken, async (req, res) => {
             return res.status(400).json({ status: 'FAILED', message: 'Invalid Signature' });
         }
 
-        const [plans] = await db.query('SELECT * FROM subscription_plans WHERE id = ?', [planId]);
-        const plan = plans[0];
+        const plan = await SubscriptionPlan.findById(planId);
+        if (!plan) return res.status(404).json({ status: 'FAILED', message: 'Plan not found' });
 
-        // Fetch order to get accurate price paid (or trust client logic, but better to fetch from razorpay or just use plan price and apply coupon again?)
-        // Simple approach: Apply coupon logic again to determine price_paid recorded in DB
         let pricePaid = parseFloat(plan.price);
         if (couponCode) {
-            const [coupons] = await db.query("SELECT * FROM coupons WHERE code = ?", [couponCode]);
-            if (coupons.length > 0) {
-                const coupon = coupons[0];
+            const coupon = await Coupon.findOne({ code: couponCode });
+            if (coupon) {
                 // Increment usage
-                await db.query("UPDATE coupons SET used_count = used_count + 1 WHERE id = ?", [coupon.id]);
+                await Coupon.findByIdAndUpdate(coupon._id, { $inc: { usedCount: 1 } });
 
-                // Recalc price
-                if (coupon.discount_type === 'PERCENT') {
-                    pricePaid -= (pricePaid * coupon.discount_value / 100);
+                if (coupon.discountType === 'PERCENT') {
+                    pricePaid -= (pricePaid * coupon.discountValue / 100);
                 } else {
-                    pricePaid -= coupon.discount_value;
+                    pricePaid -= coupon.discountValue;
                 }
                 if (pricePaid < 0) pricePaid = 0;
             }
@@ -175,20 +177,37 @@ router.post('/payment/verify', verifyToken, async (req, res) => {
 
         const now = new Date();
         const expiry = new Date();
-        expiry.setMonth(expiry.getMonth() + plan.duration_months);
-        const publicToken = require('crypto').randomUUID();
+        expiry.setMonth(expiry.getMonth() + plan.durationMonths);
+        const publicToken = crypto.randomUUID();
 
-        await db.query(`
-            INSERT INTO subscriptions (user_id, layout_id, plan_id, start_date, expiry_date, price_paid, order_id, payment_id, status, public_token)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)
-        `, [req.user.id, 'master-standard', planId, now, expiry, pricePaid, razorpay_order_id, razorpay_payment_id, publicToken]);
+        await Subscription.create({
+            userId: req.user.id,
+            layoutId: 'master-standard',
+            planId,
+            startDate: now,
+            expiryDate: expiry,
+            pricePaid,
+            orderId: razorpay_order_id,
+            paymentId: razorpay_payment_id,
+            status: 'ACTIVE',
+            publicToken,
+        });
+
+        // Record Transaction for admin dashboard
+        await Transaction.create({
+            userId: req.user.id,
+            orderId: razorpay_order_id,
+            paymentId: razorpay_payment_id,
+            amount: pricePaid,
+            status: 'SUCCESS',
+        });
 
         log(`[PAYMENT] Subscription Activated for User ${req.user.id}`, 'INFO');
 
         // Fetch User Info for Email
-        const [users] = await db.query('SELECT full_name, email FROM users WHERE id = ?', [req.user.id]);
-        if (users.length > 0) {
-            await sendSubscriptionActivatedEmail(users[0].email, users[0].full_name, plan.name, expiry, pricePaid);
+        const user = await User.findById(req.user.id);
+        if (user) {
+            await sendSubscriptionActivatedEmail(user.email, user.fullName, plan.name, expiry, pricePaid);
         }
 
         res.json({ status: 'SUCCESS', message: 'Subscription Activated!' });
@@ -201,14 +220,25 @@ router.post('/payment/verify', verifyToken, async (req, res) => {
 // 11. GET USER PURCHASES
 router.get('/purchases', verifyToken, async (req, res) => {
     try {
-        const [purchases] = await db.query(`
-            SELECT p.id, p.name, p.description, p.price, p.file_url, pp.created_at
-            FROM product_purchases pp
-            JOIN products p ON pp.product_id = p.id
-            WHERE pp.user_id = ?
-            ORDER BY pp.created_at DESC
-        `, [req.user.id]);
-        res.json(purchases);
+        const purchases = await ProductPurchase.find({ userId: req.user.id })
+            .sort({ createdAt: -1 })
+            .lean();
+
+        const result = [];
+        for (const pp of purchases) {
+            const product = await Product.findById(pp.productId).lean();
+            if (product) {
+                result.push({
+                    id: product._id,
+                    name: product.name,
+                    description: product.description,
+                    price: product.price,
+                    file_url: product.fileUrl,
+                    created_at: pp.createdAt,
+                });
+            }
+        }
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -220,25 +250,16 @@ router.post('/purchases/config', verifyToken, async (req, res) => {
     const userId = req.user.id;
 
     try {
-        // Use UPSERT (INSERT ... ON DUPLICATE KEY UPDATE)
-        // Check if layout exists first in user_layout unique key
-        let [rows] = await db.query(
-            "SELECT id FROM theme_customizations WHERE user_id = ? AND layout_id = ?",
-            [userId, layoutId]
-        );
+        const existing = await ThemeCustomization.findOne({ userId, layoutId });
 
-        if (rows.length > 0) {
-            await db.query(
-                "UPDATE theme_customizations SET config = ? WHERE id = ?",
-                [JSON.stringify(config), rows[0].id]
-            );
+        if (existing) {
+            existing.config = config;
+            await existing.save();
         } else {
-            // Need a public token
-            const publicToken = require('crypto').randomUUID();
-            await db.query(
-                "INSERT INTO theme_customizations (user_id, layout_id, config, public_token) VALUES (?, ?, ?, ?)",
-                [userId, layoutId, JSON.stringify(config), publicToken]
-            );
+            const publicToken = crypto.randomUUID();
+            await ThemeCustomization.create({
+                userId, layoutId, config, publicToken
+            });
         }
 
         res.json({ success: true });
@@ -251,34 +272,31 @@ router.post('/purchases/config', verifyToken, async (req, res) => {
 router.post('/payment/create-product-order', verifyToken, async (req, res) => {
     const { productId, contact, couponCode } = req.body;
     try {
-        const [products] = await db.query('SELECT * FROM products WHERE id = ?', [productId]);
-        if (products.length === 0) return res.status(404).json({ error: 'Product not found' });
-        const product = products[0];
+        const product = await Product.findById(productId);
+        if (!product) return res.status(404).json({ error: 'Product not found' });
 
         let finalPrice = parseFloat(product.price);
 
         // Verify Coupon
         if (couponCode) {
-            const [coupons] = await db.query("SELECT * FROM coupons WHERE code = ?", [couponCode]);
-            if (coupons.length > 0) {
-                const coupon = coupons[0];
+            const coupon = await Coupon.findOne({ code: couponCode });
+            if (coupon) {
                 let isValid = true;
-                if (coupon.expiry_date && new Date(coupon.expiry_date) < new Date()) isValid = false;
-                if (coupon.max_uses !== -1 && coupon.used_count >= coupon.max_uses) isValid = false;
-                if (coupon.product_id && Number(coupon.product_id) !== Number(productId)) isValid = false;
+                if (coupon.expiryDate && new Date(coupon.expiryDate) < new Date()) isValid = false;
+                if (coupon.maxUses !== -1 && coupon.usedCount >= coupon.maxUses) isValid = false;
+                if (coupon.productId && String(coupon.productId) !== String(productId)) isValid = false;
 
                 if (isValid) {
-                    if (coupon.discount_type === 'PERCENT') {
-                        finalPrice -= (finalPrice * coupon.discount_value / 100);
+                    if (coupon.discountType === 'PERCENT') {
+                        finalPrice -= (finalPrice * coupon.discountValue / 100);
                     } else {
-                        finalPrice -= coupon.discount_value;
+                        finalPrice -= coupon.discountValue;
                     }
                     if (finalPrice < 0) finalPrice = 0;
                 }
             }
         }
 
-        // Ensure amount is in Paise
         const amountPaise = Math.round(finalPrice * 100);
 
         const options = {
@@ -310,7 +328,7 @@ router.post('/payment/verify-product', verifyToken, async (req, res) => {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature, productId, couponCode } = req.body;
     try {
         const body = razorpay_order_id + "|" + razorpay_payment_id;
-        const expectedSignature = require('crypto')
+        const expectedSignature = crypto
             .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
             .update(body.toString())
             .digest('hex');
@@ -319,36 +337,46 @@ router.post('/payment/verify-product', verifyToken, async (req, res) => {
             return res.status(400).json({ status: 'FAILED', message: 'Invalid Signature' });
         }
 
-        const [products] = await db.query('SELECT * FROM products WHERE id = ?', [productId]);
-        const product = products[0];
+        const product = await Product.findById(productId);
+        if (!product) return res.status(404).json({ status: 'FAILED', message: 'Product not found' });
 
         let pricePaid = parseFloat(product.price);
         if (couponCode) {
-            const [coupons] = await db.query("SELECT * FROM coupons WHERE code = ?", [couponCode]);
-            if (coupons.length > 0) {
-                const coupon = coupons[0];
-                await db.query("UPDATE coupons SET used_count = used_count + 1 WHERE id = ?", [coupon.id]);
+            const coupon = await Coupon.findOne({ code: couponCode });
+            if (coupon) {
+                await Coupon.findByIdAndUpdate(coupon._id, { $inc: { usedCount: 1 } });
 
-                if (coupon.discount_type === 'PERCENT') {
-                    pricePaid -= (pricePaid * coupon.discount_value / 100);
+                if (coupon.discountType === 'PERCENT') {
+                    pricePaid -= (pricePaid * coupon.discountValue / 100);
                 } else {
-                    pricePaid -= coupon.discount_value;
+                    pricePaid -= coupon.discountValue;
                 }
                 if (pricePaid < 0) pricePaid = 0;
             }
         }
 
         // Record Purchase
-        await db.query(`
-            INSERT INTO product_purchases (user_id, product_id, transaction_id, price_paid)
-            VALUES (?, ?, ?, ?)
-        `, [req.user.id, productId, razorpay_payment_id, pricePaid]);
+        await ProductPurchase.create({
+            userId: req.user.id,
+            productId,
+            transactionId: razorpay_payment_id,
+            pricePaid,
+        });
+
+        // Record Transaction for admin dashboard
+        await Transaction.create({
+            userId: req.user.id,
+            orderId: razorpay_order_id,
+            paymentId: razorpay_payment_id,
+            amount: pricePaid,
+            status: 'SUCCESS',
+        });
 
         // Return the secure link
         res.json({
             status: 'SUCCESS',
             message: 'Purchase Successful!',
-            fileUrl: product.file_url
+            fileUrl: product.fileUrl
         });
     } catch (err) {
         res.status(500).json({ error: err.message });

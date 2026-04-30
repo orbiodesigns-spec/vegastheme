@@ -2,7 +2,11 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { db } = require('../config/db');
+const crypto = require('crypto');
+const User = require('../models/User');
+const Subscription = require('../models/Subscription');
+const Layout = require('../models/Layout');
+const ThemeCustomization = require('../models/ThemeCustomization');
 const { sendVerificationEmail } = require('../utils/emailService');
 const { verifyToken } = require('../middleware/authMiddleware');
 
@@ -16,16 +20,21 @@ router.post('/register', async (req, res) => {
     if (!email || !password) return res.status(400).json({ error: 'Missing fields' });
 
     try {
-        const [existing] = await db.query('SELECT * FROM users WHERE email = ?', [email]);
-        if (existing.length > 0) return res.status(400).json({ error: 'User already exists' });
+        const existing = await User.findOne({ email });
+        if (existing) return res.status(400).json({ error: 'User already exists' });
 
         const hash = await bcrypt.hash(password, 10);
-        const verificationToken = require('crypto').randomUUID();
+        const verificationToken = crypto.randomUUID();
 
-        await db.query(
-            'INSERT INTO users (full_name, email, password_hash, phone_number, age, verification_token, is_email_verified) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            [name, email, hash, phone, age, verificationToken, false]
-        );
+        await User.create({
+            fullName: name,
+            email,
+            passwordHash: hash,
+            phoneNumber: phone,
+            age,
+            verificationToken,
+            isEmailVerified: false,
+        });
 
         // Send verification email
         const emailSent = await sendVerificationEmail(email, verificationToken);
@@ -45,10 +54,13 @@ router.post('/register', async (req, res) => {
 router.post('/verify', async (req, res) => {
     const { token } = req.body;
     try {
-        const [users] = await db.query('SELECT * FROM users WHERE verification_token = ?', [token]);
-        if (users.length === 0) return res.status(400).json({ error: 'Invalid token' });
+        const user = await User.findOne({ verificationToken: token });
+        if (!user) return res.status(400).json({ error: 'Invalid token' });
 
-        await db.query('UPDATE users SET is_email_verified = TRUE, verification_token = NULL WHERE id = ?', [users[0].id]);
+        user.isEmailVerified = true;
+        user.verificationToken = null;
+        await user.save();
+
         res.json({ success: true, message: 'Email verified successfully!' });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -60,26 +72,29 @@ router.post('/login', async (req, res) => {
     const { email, password } = req.body;
 
     try {
-        const [users] = await db.query('SELECT * FROM users WHERE email = ?', [email]);
-        if (users.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
+        const user = await User.findOne({ email });
+        if (!user) return res.status(401).json({ error: 'Invalid credentials' });
 
-        const user = users[0];
-        const match = await bcrypt.compare(password, user.password_hash);
+        const match = await bcrypt.compare(password, user.passwordHash);
         if (!match) return res.status(401).json({ error: 'Invalid credentials' });
 
-        if (!user.is_email_verified) {
+        if (!user.isEmailVerified) {
             return res.status(403).json({ error: 'Email not verified. Please check your inbox.' });
         }
 
         // Check active subscription
-        const [subs] = await db.query('SELECT * FROM subscriptions WHERE user_id = ? AND status = "ACTIVE" AND expiry_date > NOW()', [user.id]);
+        const subs = await Subscription.find({
+            userId: user._id,
+            status: 'ACTIVE',
+            expiryDate: { $gt: new Date() }
+        });
         const hasActiveSub = subs.length > 0;
 
         // Check trial
-        const hasTrial = user.trial_expiry && new Date(user.trial_expiry) > new Date();
+        const hasTrial = user.trialExpiry && new Date(user.trialExpiry) > new Date();
 
         const token = jwt.sign(
-            { id: user.id, email: user.email },
+            { id: user._id, email: user.email },
             process.env.JWT_SECRET,
             { expiresIn: '30d' }
         );
@@ -93,13 +108,13 @@ router.post('/login', async (req, res) => {
         });
 
         res.json({
-            id: user.id.toString(),
-            name: user.full_name,
+            id: user._id.toString(),
+            name: user.fullName,
             email: user.email,
-            phone: user.phone_number,
+            phone: user.phoneNumber,
             hasAccess: hasActiveSub || hasTrial,
             accessType: hasActiveSub ? 'SUBSCRIPTION' : (hasTrial ? 'TRIAL' : 'NONE'),
-            trialUsed: user.trial_used,
+            trialUsed: user.trialUsed,
             token
         });
 
@@ -112,82 +127,78 @@ router.post('/login', async (req, res) => {
 // 3a. GET ME (Refresh Profile)
 router.get('/me', verifyToken, async (req, res) => {
     try {
-        const [users] = await db.query('SELECT * FROM users WHERE id = ?', [req.user.id]);
-        if (users.length === 0) return res.status(404).json({ error: 'User not found' });
+        const user = await User.findById(req.user.id);
+        if (!user) return res.status(404).json({ error: 'User not found' });
 
-        const user = users[0];
-
-        // Get Subscriptions
-        const [subs] = await db.query(`
-            SELECT s.*, p.name as layoutName, p.description as layoutDescription 
-            FROM subscriptions s 
-            LEFT JOIN layouts p ON s.layout_id = p.id
-            WHERE s.user_id = ? AND s.status = 'ACTIVE'
-        `, [user.id]);
+        // Get Subscriptions with layout info
+        const subs = await Subscription.find({ userId: user._id, status: 'ACTIVE' });
 
         // Get Theme Configs
-        // Get Theme Configs
-        const [configs] = await db.query('SELECT * FROM theme_customizations WHERE user_id = ?', [user.id]);
+        const configs = await ThemeCustomization.find({ userId: user._id });
 
-        let purchases = subs.map(sub => {
+        let purchases = [];
+        for (const sub of subs) {
+            // Fetch layout info
+            const layout = await Layout.findById(sub.layoutId);
+
             // Relaxed matching: Find ANY config for this layout, priority to matching token
-            const config = configs.find(c => c.layout_id === sub.layout_id && c.public_token === sub.public_token) ||
-                configs.find(c => c.layout_id === sub.layout_id);
+            const config = configs.find(c => c.layoutId === sub.layoutId && c.publicToken === sub.publicToken) ||
+                configs.find(c => c.layoutId === sub.layoutId);
 
-            return {
-                layoutId: sub.layout_id || 'master-standard',
-                purchaseDate: sub.start_date,
-                expiryDate: sub.expiry_date,
-                durationLabel: sub.plan_id,
-                pricePaid: sub.price_paid,
-                publicToken: sub.public_token,
+            purchases.push({
+                layoutId: sub.layoutId || 'master-standard',
+                purchaseDate: sub.startDate,
+                expiryDate: sub.expiryDate,
+                durationLabel: sub.planId,
+                pricePaid: sub.pricePaid,
+                publicToken: sub.publicToken,
                 savedThemeConfig: config ? config.config : null
-            };
-        });
+            });
+        }
 
-        // NEW: Include layouts that have a saved config/token but NO active subscription (e.g. In-Dev themes or manually saved)
+        // NEW: Include layouts that have a saved config/token but NO active subscription
         configs.forEach(config => {
-            const hasSub = purchases.some(p => p.layoutId === config.layout_id);
+            const hasSub = purchases.some(p => p.layoutId === config.layoutId);
             if (!hasSub) {
                 purchases.push({
-                    layoutId: config.layout_id,
-                    purchaseDate: config.updated_at,
-                    expiryDate: null, // Infinite/Unknown
+                    layoutId: config.layoutId,
+                    purchaseDate: config.updatedAt,
+                    expiryDate: null,
                     durationLabel: 'saved-config',
                     pricePaid: 0,
-                    publicToken: config.public_token,
+                    publicToken: config.publicToken,
                     savedThemeConfig: config.config
                 });
             }
         });
 
         // Inject Trial Access if Active
-        const hasTrial = user.trial_expiry && new Date(user.trial_expiry) > new Date();
+        const hasTrial = user.trialExpiry && new Date(user.trialExpiry) > new Date();
         if (hasTrial) {
             const trialLayoutId = 'master-standard';
-            // Check if already covered by sub
             const hasSub = purchases.some(p => p.layoutId === trialLayoutId);
 
             if (!hasSub) {
-                const config = configs.find(c => c.layout_id === trialLayoutId);
+                const config = configs.find(c => c.layoutId === trialLayoutId);
                 purchases.push({
                     layoutId: trialLayoutId,
-                    purchaseDate: new Date(), // Now
-                    expiryDate: user.trial_expiry,
+                    purchaseDate: new Date(),
+                    expiryDate: user.trialExpiry,
                     durationLabel: 'trial',
                     pricePaid: 0,
-                    publicToken: config ? config.public_token : null, // Uses theme token if saved
+                    publicToken: config ? config.publicToken : null,
                     savedThemeConfig: config ? config.config : null
                 });
             }
         }
 
         res.json({
-            id: user.id.toString(),
-            name: user.full_name,
+            id: user._id.toString(),
+            name: user.fullName,
             email: user.email,
-            phone: user.phone_number,
+            phone: user.phoneNumber,
             age: user.age,
+            created_at: user.createdAt,
             purchases: purchases
         });
 
@@ -201,10 +212,11 @@ router.get('/me', verifyToken, async (req, res) => {
 router.put('/profile', verifyToken, async (req, res) => {
     const { name, phone, age } = req.body;
     try {
-        await db.query(
-            "UPDATE users SET full_name = ?, phone_number = ?, age = ? WHERE id = ?",
-            [name, phone, age, req.user.id]
-        );
+        await User.findByIdAndUpdate(req.user.id, {
+            fullName: name,
+            phoneNumber: phone,
+            age: age
+        });
         res.json({ success: true, message: "Profile updated successfully" });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -221,15 +233,16 @@ router.post('/logout', (req, res) => {
 router.post('/forgot-password', async (req, res) => {
     const { email } = req.body;
     try {
-        const [users] = await db.query('SELECT * FROM users WHERE email = ?', [email]);
-        if (users.length === 0) return res.status(404).json({ error: 'User not found' });
+        const user = await User.findOne({ email });
+        if (!user) return res.status(404).json({ error: 'User not found' });
 
-        const user = users[0];
-        const resetToken = require('crypto').randomUUID();
+        const resetToken = crypto.randomUUID();
         const expiry = new Date();
         expiry.setHours(expiry.getHours() + 1); // 1 Hour
 
-        await db.query('UPDATE users SET password_reset_token = ?, password_reset_expiry = ? WHERE id = ?', [resetToken, expiry, user.id]);
+        user.passwordResetToken = resetToken;
+        user.passwordResetExpiry = expiry;
+        await user.save();
 
         await require('../utils/emailService').sendPasswordResetEmail(email, resetToken);
 
@@ -243,13 +256,18 @@ router.post('/forgot-password', async (req, res) => {
 router.post('/reset-password', async (req, res) => {
     const { token, newPassword } = req.body;
     try {
-        const [users] = await db.query('SELECT * FROM users WHERE password_reset_token = ? AND password_reset_expiry > NOW()', [token]);
-        if (users.length === 0) return res.status(400).json({ error: 'Invalid or expired token' });
+        const user = await User.findOne({
+            passwordResetToken: token,
+            passwordResetExpiry: { $gt: new Date() }
+        });
+        if (!user) return res.status(400).json({ error: 'Invalid or expired token' });
 
-        const user = users[0];
         const hash = await bcrypt.hash(newPassword, 10);
 
-        await db.query('UPDATE users SET password_hash = ?, password_reset_token = NULL, password_reset_expiry = NULL WHERE id = ?', [hash, user.id]);
+        user.passwordHash = hash;
+        user.passwordResetToken = null;
+        user.passwordResetExpiry = null;
+        await user.save();
 
         res.json({ success: true, message: 'Password reset successfully' });
     } catch (err) {

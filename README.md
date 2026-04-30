@@ -32,16 +32,14 @@ Client runs on: `http://localhost:5173`
 ## Deployment Guide (Production)
 
 ### 1. Database Setup
-1. Create a MySQL database (version 5.7+ recommended).
-2. Import the schema:
-   ```bash
-   mysql -u user -p database_name < server/database/import_schema.sql
-   ```
+1. Create a MongoDB Atlas cluster (Free tier works fine).
+2. Get your connection string and add it to `MONGO_URI` in your `.env` file.
+3. The database schema and seed data are created automatically on first server start.
 
 ### 2. Backend Deployment
 1. Set environment variables on your server (VPS/Heroku/Render):
    - `NODE_ENV=production`
-   - `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`
+   - `MONGO_URI` (MongoDB Atlas connection string)
    - `JWT_SECRET`
    - `CLIENT_URL` (URL of your frontend)
    - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`

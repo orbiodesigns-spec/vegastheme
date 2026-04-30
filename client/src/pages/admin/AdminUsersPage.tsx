@@ -125,10 +125,14 @@ const AdminUsersPage: React.FC<{ token: string }> = ({ token }) => {
                                         {u.phone_number && <div className="text-xs text-slate-600">{u.phone_number}</div>}
                                     </td>
                                     <td className="px-6 py-4">
-                                        {u.is_active ? (
-                                            <span className="px-2 py-1 bg-green-500/10 text-green-500 rounded text-xs font-bold">Active</span>
-                                        ) : (
+                                        {!u.is_active ? (
                                             <span className="px-2 py-1 bg-red-500/10 text-red-500 rounded text-xs font-bold">Blocked</span>
+                                        ) : u.has_access ? (
+                                            <span className={`px-2 py-1 rounded text-xs font-bold ${u.access_type === 'TRIAL' ? 'bg-orange-500/10 text-orange-400' : 'bg-green-500/10 text-green-500'}`}>
+                                                {u.access_type === 'TRIAL' ? 'Trial' : 'Active'}
+                                            </span>
+                                        ) : (
+                                            <span className="px-2 py-1 bg-slate-500/10 text-slate-400 rounded text-xs font-bold">No Plan</span>
                                         )}
                                     </td>
                                     <td className="px-6 py-4">

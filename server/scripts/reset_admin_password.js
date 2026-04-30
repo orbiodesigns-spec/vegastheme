@@ -1,8 +1,12 @@
-require('dotenv').config({ path: '../.env' }); // Load .env from parent dir
-const { db } = require('../config/db');
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '../.env') });
+const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { connectDB } = require('../config/db');
+const Admin = require('../models/Admin');
 
 async function resetAdmin() {
+    await connectDB();
     try {
         const username = 'admin';
         const password = 'Himanshu@k9311995415';
@@ -10,10 +14,10 @@ async function resetAdmin() {
 
         console.log(`Resetting Admin: ${username}`);
 
-        // Using ON DUPLICATE KEY UPDATE to handle both insert and update
-        await db.query(
-            'INSERT INTO admins (username, password_hash) VALUES (?, ?) ON DUPLICATE KEY UPDATE password_hash = ?',
-            [username, hash, hash]
+        await Admin.findOneAndUpdate(
+            { username },
+            { passwordHash: hash },
+            { upsert: true, new: true }
         );
 
         console.log('✅ Admin credentials updated successfully.');

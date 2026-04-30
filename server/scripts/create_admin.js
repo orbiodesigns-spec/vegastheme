@@ -1,8 +1,12 @@
-require('dotenv').config();
-const { db } = require('./config/db');
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '../.env') });
+const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { connectDB } = require('../config/db');
+const Admin = require('../models/Admin');
 
 async function createAdmin() {
+    await connectDB();
     try {
         const username = 'admin';
         const password = 'adminpassword123'; // Change this heavily in production
@@ -10,9 +14,10 @@ async function createAdmin() {
 
         console.log(`Creating Admin: ${username}`);
 
-        await db.query(
-            'INSERT INTO admins (username, password_hash) VALUES (?, ?) ON DUPLICATE KEY UPDATE password_hash = ?',
-            [username, hash, hash]
+        await Admin.findOneAndUpdate(
+            { username },
+            { passwordHash: hash },
+            { upsert: true, new: true }
         );
 
         console.log('✅ Admin user created successfully.');

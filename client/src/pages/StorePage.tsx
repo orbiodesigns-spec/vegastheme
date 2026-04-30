@@ -82,7 +82,7 @@ const StorePage: React.FC<Props> = ({ user, onLoginClick }) => {
             }
 
             // 2. Create Order
-            const orderData = await api.createProductOrder(selectedProduct.id.toString(), user.phone_number || '', discount?.code);
+            const orderData = await api.createProductOrder(selectedProduct.id.toString(), user.phone || '', discount?.code);
 
             // 3. Open Razorpay
             const options = {
@@ -115,9 +115,9 @@ const StorePage: React.FC<Props> = ({ user, onLoginClick }) => {
                     }
                 },
                 prefill: {
-                    name: user.full_name,
+                    name: user.name,
                     email: user.email,
-                    contact: user.phone_number
+                    contact: user.phone
                 },
                 theme: { color: "#10b981" }
             };

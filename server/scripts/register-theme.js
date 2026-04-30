@@ -1,27 +1,24 @@
-const readline = require('readline');
-// const fetch = require('node-fetch'); // Native fetch is available in Node 18+
-
-// Configuration
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '../.env') }); // Load server .env
+require('dotenv').config({ path: path.join(__dirname, '../.env') });
+const mongoose = require('mongoose');
+const { connectDB } = require('../config/db');
+const Layout = require('../models/Layout');
 
-const API_URL = process.env.API_URL || 'http://localhost:5000/api';
-const ADMIN_USER = 'admin';
-const ADMIN_PASS = process.env.ADMIN_INITIAL_PASSWORD || 'ChangeMe@123';
-
-const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout
-});
-
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 const ask = (query) => new Promise((resolve) => rl.question(query, resolve));
 
 async function main() {
-    console.log("--- StreamTheme Layout Registration ---");
+    console.log("--- StreamTheme Layout Registration (MongoDB) ---");
+    await connectDB();
 
-    // 1. Login as Admin
-    console.log("Authenticating...");
     try {
+        const API_URL = process.env.API_URL || 'http://localhost:5000/api';
+        const ADMIN_USER = 'admin';
+        const ADMIN_PASS = process.env.ADMIN_INITIAL_PASSWORD || 'ChangeMe@123';
+
+        // 1. Login as Admin
+        console.log("Authenticating...");
         const loginRes = await fetch(`${API_URL}/admin/login`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -44,7 +41,7 @@ async function main() {
 
         const desc = await ask("Enter Description (Optional): ");
 
-        // 3. Register Layout
+        // 3. Register Layout via API
         console.log("\nRegistering layout...");
         const res = await fetch(`${API_URL}/admin/layouts`, {
             method: 'POST',
@@ -53,11 +50,9 @@ async function main() {
                 'Authorization': `Bearer ${token}`
             },
             body: JSON.stringify({
-                id,
-                name,
-                base_price,
+                id, name, base_price,
                 description: desc,
-                thumbnail_url: null // Can be updated later via Admin Panel
+                thumbnail_url: null
             })
         });
 
@@ -73,6 +68,7 @@ async function main() {
         console.error("\n❌ Error:", err.message);
     } finally {
         rl.close();
+        await mongoose.connection.close();
     }
 }
 

@@ -94,6 +94,14 @@ const Controls: React.FC<ControlsProps> = ({ theme, setTheme }) => {
                             blueSecondary: prev.purpleSecondary,
                             purplePrimary: prev.bluePrimary,
                             purpleSecondary: prev.blueSecondary,
+                            team1Name: prev.team2Name,
+                            team2Name: prev.team1Name,
+                            glassPanelLeftText: prev.glassPanelRightText,
+                            glassPanelRightText: prev.glassPanelLeftText,
+                            team1Flag: prev.team2Flag,
+                            team2Flag: prev.team1Flag,
+                            team1Score: prev.team2Score,
+                            team2Score: prev.team1Score,
                         }));
                     }}
                     className="flex items-center gap-2 px-4 py-2 text-xs font-bold uppercase tracking-wider bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-all shadow-lg shadow-blue-900/20 border border-blue-500/50"
